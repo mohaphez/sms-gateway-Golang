@@ -31,6 +31,10 @@ type Configuration struct {
 			Password string
 			BaseUrl  string
 		}
+		FarazSMS struct {
+			ApiKey  string
+			BaseUrl string
+		}
 	}
 }
 
@@ -38,11 +42,33 @@ var ProviderConfig Configuration
 
 func init() {
 	// read config.json file
-	file, _ := os.Open("/app/config.json")
-	defer file.Close()
-	decoder := json.NewDecoder(file)
-	err := decoder.Decode(&ProviderConfig)
+	file, err := openProviderConfig()
 	if err != nil {
 		log.Panic(err)
 	}
+	defer file.Close()
+	decoder := json.NewDecoder(file)
+	err = decoder.Decode(&ProviderConfig)
+	if err != nil {
+		log.Panic(err)
+	}
+}
+
+func openProviderConfig() (*os.File, error) {
+	candidates := []string{
+		"/app/config.json",
+		"config.json",
+		"../config.json",
+		"../../config.json",
+		"../../../config.json",
+	}
+	var lastErr error
+	for _, path := range candidates {
+		file, err := os.Open(path)
+		if err == nil {
+			return file, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }

@@ -31,6 +31,7 @@ Take a look at the components diagram that describes them and their interactions
 | **rahyabPG**  | [rahyabcp.ir](https://rahyabcp.ir)     |
 | **kavenegar** | [kavenegar.com](http://kavenegar.com)  |
 | **hamyarsms** | [hamyarsms.com](https://hamyarsms.com) |
+| **farazsms**  | [farazsms.com](https://farazsms.com)   |
 | **More...**   | **Coming soon**                        |
 
 ## How to start
@@ -100,7 +101,7 @@ PARAMETERS :
   {
     "message":"test",           <!-- string -->
     "receptor":["09910000000"], <!-- array[string] -->
-    "sender":"rahyabPG",        <!-- string --> <!-- / According to the above table / rahyab|rahyabPG|kavenegar|hamyarsms | .. -->
+    "sender":"rahyabPG",        <!-- string --> <!-- / According to the above table / rahyab|rahyabPG|kavenegar|hamyarsms|farazsms | .. -->
     "sender_number":"10001222", <!-- string -->
     "localid":""                <!-- string --> <!-- optional -->
   }
@@ -142,7 +143,7 @@ PARAMETERS :
   {
     "message":["num1","num2"], <!-- array[string] -->
     "receptor":["09910000000","09910000001"], <!-- array[string] -->
-    "sender":"rahyabPG",      <!-- string --> <!-- / According to the above table / rahyab|rahyabPG|kavenegar|hamyarsms | .. -->
+    "sender":"rahyabPG",      <!-- string --> <!-- / According to the above table / rahyab|rahyabPG|kavenegar|hamyarsms|farazsms | .. -->
     "sender_number":"10001222", <!-- string -->
     "localid":[]                <!-- array[string] --> <!-- optional -->
   }
@@ -295,7 +296,8 @@ make down
   - [ ] Create page for SMS Send list with filter.
   - [ ] Create page for send sms.
   - [ ] Create page for log events list.
-- [ ] Add more providers such as sms.ir , melipayamak.com , farapayamak.ir,farazsms.com ,etc...
+- [x] Add Faraz SMS provider ([farazsms.com](https://farazsms.com))
+- [ ] Add more providers such as sms.ir , melipayamak.com , farapayamak.ir ,etc...
 
 ## Contribution
 
