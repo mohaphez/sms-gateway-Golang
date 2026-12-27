@@ -19,6 +19,10 @@
             "Username": "",
             "Password": "",
             "BaseUrl": "http://payamakapi.ir/SendService.svc?singleWsdl"
+        },
+        "FarazSMS": {
+            "ApiKey": "",
+            "BaseUrl": "https://api.farazsms.com"
         }
     }
 }

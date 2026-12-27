@@ -122,6 +122,8 @@ func SendSMS(w http.ResponseWriter, r *http.Request) {
 		go provider.KVSendSms(SMSArray)
 	case "hamyarsms":
 		go provider.HamyarSMSSendSms(SMSArray)
+	case "farazsms":
+		go provider.FarazSMSSendSms(SMSArray)
 	default:
 		utils.ErrorJSON(w, errors.New("sender is not valid ! "), http.StatusBadRequest)
 	}
@@ -247,6 +249,8 @@ func SendSMSArray(w http.ResponseWriter, r *http.Request) {
 		go provider.KVSendSMSArray(SMSArray)
 	case "hamyarsms":
 		go provider.HamyarSMSSendSmsArray(SMSArray)
+	case "farazsms":
+		go provider.FarazSMSSendSMSArray(SMSArray)
 	default:
 		utils.ErrorJSON(w, errors.New("sender is not valid ! "), http.StatusBadRequest)
 	}
