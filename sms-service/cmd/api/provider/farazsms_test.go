@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sms-service/data"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -21,9 +22,9 @@ type farazCapturedRequest struct {
 }
 
 func TestFarazSMSSendSmsSuccess(t *testing.T) {
-	var captured farazCapturedRequest
+	requests := make(chan farazCapturedRequest, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		captured = captureFarazRequest(t, r)
+		requests <- captureFarazRequest(t, r)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"success","message":"","data":{"id":6976329,"type":"simple","status":"in-queue","metadata":{},"schedule":null}}`))
@@ -43,10 +44,14 @@ func TestFarazSMSSendSmsSuccess(t *testing.T) {
 		{Receptor: "+989120000001", SenderNumber: "90008361", Message: "hello faraz"},
 	}
 
-	if err := FarazSMSSendSms(messages); err != nil {
-		t.Fatalf("FarazSMSSendSms returned error: %v", err)
-	}
+	FarazSMSSendSms(messages)
 
+	var captured farazCapturedRequest
+	select {
+	case captured = <-requests:
+	default:
+		t.Fatal("expected a Faraz SMS request")
+	}
 	if captured.Method != http.MethodPost {
 		t.Fatalf("expected POST, got %s", captured.Method)
 	}
@@ -113,9 +118,7 @@ func TestFarazSMSSendSmsProviderError(t *testing.T) {
 		{Receptor: "09120000000", SenderNumber: "90008361", Message: "hello faraz"},
 	}
 
-	if err := FarazSMSSendSms(messages); err != nil {
-		t.Fatalf("FarazSMSSendSms returned error: %v", err)
-	}
+	FarazSMSSendSms(messages)
 	if len(updated) != 1 {
 		t.Fatalf("expected 1 updated message, got %d", len(updated))
 	}
@@ -127,7 +130,7 @@ func TestFarazSMSSendSmsProviderError(t *testing.T) {
 	}
 }
 
-func TestFarazSMSSendSMSArraySuccess(t *testing.T) {
+func TestFarazSMSSendSMSArrayContinuesAfterProviderFailure(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []FarazSMSSimpleRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -135,8 +138,11 @@ func TestFarazSMSSendSMSArraySuccess(t *testing.T) {
 		mu.Lock()
 		bodies = append(bodies, captured.Body)
 		mu.Unlock()
+		if captured.Body.Text == "second" {
+			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"success","message":"","data":{"id":11,"type":"simple","status":"in-queue"}}`))
 	}))
 	defer server.Close()
@@ -152,22 +158,32 @@ func TestFarazSMSSendSMSArraySuccess(t *testing.T) {
 	messages := []data.SendSMS{
 		{Receptor: "989120000000", SenderNumber: "90008361", Message: "first"},
 		{Receptor: "09120000001", SenderNumber: "90008361", Message: "second"},
+		{Receptor: "09120000002", SenderNumber: "90008361", Message: "third"},
 	}
 
-	if err := FarazSMSSendSMSArray(messages); err != nil {
-		t.Fatalf("FarazSMSSendSMSArray returned error: %v", err)
+	FarazSMSSendSMSArray(messages)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != len(messages) || len(updated) != len(messages) {
+		t.Fatalf("expected one request and one status update per message, got %d requests and %d updates", len(bodies), len(updated))
 	}
-	if len(bodies) != 2 {
-		t.Fatalf("expected 2 provider requests, got %d", len(bodies))
-	}
-	if bodies[0].Text != "first" || len(bodies[0].Recipients) != 1 || bodies[0].Recipients[0] != "09120000000" {
-		t.Fatalf("unexpected first payload: %#v", bodies[0])
-	}
-	if bodies[1].Text != "second" || len(bodies[1].Recipients) != 1 || bodies[1].Recipients[0] != "09120000001" {
-		t.Fatalf("unexpected second payload: %#v", bodies[1])
-	}
-	if len(updated) != 2 {
-		t.Fatalf("expected 2 updated messages, got %d", len(updated))
+	for i, wantRecipient := range []string{"09120000000", "09120000001", "09120000002"} {
+		body := bodies[i]
+		if body.Text != messages[i].Message || len(body.Recipients) != 1 || body.Recipients[0] != wantRecipient {
+			t.Fatalf("unexpected payload %d: %#v", i, body)
+		}
+		got := updated[i]
+		if got.Receptor != messages[i].Receptor {
+			t.Fatalf("unexpected status update for recipient %q", got.Receptor)
+		}
+		if i == 1 {
+			if got.Status != 4 || got.Identity != "" || !strings.Contains(got.Error, "could not be confirmed") {
+				t.Fatalf("expected an unconfirmed send with no provider ID, got status %d, ID %q, error %q", got.Status, got.Identity, got.Error)
+			}
+		} else if got.Status != 3 || got.Identity != "11" || got.Error != "" {
+			t.Fatalf("expected a confirmed send, got status %d, ID %q, error %q", got.Status, got.Identity, got.Error)
+		}
 	}
 }
 
@@ -175,17 +191,14 @@ func TestFarazSMSPostNetworkError(t *testing.T) {
 	restore := stubFarazProvider("http://127.0.0.1:1", "test-api-key")
 	defer restore()
 
-	body, statusCode := farazSMSPost(farazSMSSimplePath, FarazSMSSimpleRequest{
+	identity, err := farazSMSPost(FarazSMSSimpleRequest{
 		Text:         "hello",
 		Recipients:   []string{"09120000000"},
 		LineNumber:   "90008361",
 		NumberFormat: "english",
 	})
-	if body != "" {
-		t.Fatalf("expected empty body on network error, got %q", body)
-	}
-	if statusCode != 502 {
-		t.Fatalf("expected status 502, got %d", statusCode)
+	if identity != "" || err == nil || !strings.Contains(err.Error(), "could not be confirmed") {
+		t.Fatalf("expected an unconfirmed send with no provider ID, got ID %q, error %v", identity, err)
 	}
 }
 
@@ -233,16 +246,13 @@ func captureFarazRequest(t *testing.T, r *http.Request) farazCapturedRequest {
 
 func stubFarazProvider(baseURL string, apiKey string) func() {
 	originalConfig := ProviderConfig
-	originalClient := farazHTTPClient
 	originalUpdate := farazUpdateSMS
 
 	ProviderConfig.Providers.FarazSMS.BaseUrl = baseURL
 	ProviderConfig.Providers.FarazSMS.ApiKey = apiKey
-	farazHTTPClient = http.DefaultClient
 
 	return func() {
 		ProviderConfig = originalConfig
-		farazHTTPClient = originalClient
 		farazUpdateSMS = originalUpdate
 	}
 }

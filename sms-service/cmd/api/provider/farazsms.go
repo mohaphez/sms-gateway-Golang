@@ -3,18 +3,22 @@ package provider
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"net/http"
 	"sms-service/cmd/api/utils"
 	"sms-service/data"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	farazSMSSimplePath = "/ws/v1/sms/simple"
-	farazSMSNumberFmt  = "english"
+	farazSMSSimplePath  = "/ws/v1/sms/simple"
+	farazSMSNumberFmt   = "english"
+	farazSMSMaxResponse = 64 * 1024
+	farazSMSUnconfirmed = "Faraz SMS send outcome could not be confirmed"
 )
 
 type FarazSMSSimpleRequest struct {
@@ -34,152 +38,70 @@ type FarazSMSResponsePayload struct {
 	} `json:"data"`
 }
 
-var farazHTTPClient = &http.Client{Timeout: 30 * time.Second}
+var farazHTTPClient = &http.Client{
+	Timeout: 30 * time.Second,
+	// Never forward the API key or replay a send on redirect.
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 var farazUpdateSMS = func(sms data.SendSMS) {
 	sms.Update(sms.ID, sms)
 }
 
-func FarazSMSSendSms(messages []data.SendSMS) error {
+func FarazSMSSendSms(messages []data.SendSMS) {
 	if len(messages) == 0 {
-		return nil
+		return
 	}
 
-	var destNumbersList []string
-	for _, sms := range messages {
-		destNumbersList = append(destNumbersList, farazNormalizeReceptor(sms.Receptor))
+	recipients := make([]string, len(messages))
+	for i, sms := range messages {
+		recipients[i] = farazNormalizeReceptor(sms.Receptor)
 	}
 
-	requestPayload := FarazSMSSimpleRequest{
+	// A failed response does not prove that the provider did not accept the SMS.
+	// Send once and record the outcome instead of retrying a chargeable request.
+	identity, err := farazSMSPost(FarazSMSSimpleRequest{
 		Text:         messages[0].Message,
-		Recipients:   destNumbersList,
+		Recipients:   recipients,
 		LineNumber:   messages[0].SenderNumber,
 		NumberFormat: farazSMSNumberFmt,
-	}
+	})
 
-	res, statusCode := farazSMSPost(farazSMSSimplePath, requestPayload)
-	if res == "" && statusCode == 502 {
-		time.Sleep(5 * time.Second)
-		go FarazSMSSendSms(messages)
-		return nil
-	}
-
-	var responseJson FarazSMSResponsePayload
-	err := json.Unmarshal([]byte(res), &responseJson)
+	status := 3
+	errorMessage := ""
 	if err != nil {
-		logEvent.Name = "error"
-		logEvent.Data = fmt.Sprint(err)
-		utils.LogEvent(logEvent)
-		panic(err)
+		status = 4
+		errorMessage = err.Error()
 	}
-
-	if statusCode == http.StatusOK && responseJson.Status == "success" {
-		identity := ""
-		if responseJson.Data != nil {
-			identity = fmt.Sprint(responseJson.Data.ID)
-		}
-		for index := range messages {
-			messages[index].Identity = identity
-			messages[index].Status = 3
-			messages[index].StatusText = utils.StatusText(int16(messages[index].Status))
-			messages[index].SendTime = time.Now()
-			messages[index].UpdatedAt = time.Now()
-			farazUpdateSMS(messages[index])
-		}
-		logEvent.Name = "info"
-		logEvent.Data = fmt.Sprint(responseJson)
-		utils.LogEvent(logEvent)
-	} else {
-		errorMessage := responseJson.Message
-		if errorMessage == "" {
-			errorMessage = fmt.Sprint(responseJson)
-		}
-		for _, sms := range messages {
-			sms.Status = 4
-			sms.Error = errorMessage
-			sms.StatusText = utils.StatusText(int16(sms.Status))
-			sms.SendTime = time.Now()
-			sms.UpdatedAt = time.Now()
-			farazUpdateSMS(sms)
-		}
-		logEvent.Name = "warning"
-		logEvent.Data = "provider error :" + fmt.Sprint(responseJson)
-		utils.LogEvent(logEvent)
-	}
-	return nil
-}
-
-func FarazSMSSendSMSArray(messages []data.SendSMS) error {
+	statusText := utils.StatusText(int16(status))
+	now := time.Now()
 	for _, sms := range messages {
-		requestPayload := FarazSMSSimpleRequest{
-			Text:         sms.Message,
-			Recipients:   []string{farazNormalizeReceptor(sms.Receptor)},
-			LineNumber:   sms.SenderNumber,
-			NumberFormat: farazSMSNumberFmt,
-		}
-
-		res, statusCode := farazSMSPost(farazSMSSimplePath, requestPayload)
-		if res == "" && statusCode == 502 {
-			time.Sleep(5 * time.Second)
-			go FarazSMSSendSMSArray(messages)
-			return nil
-		}
-
-		var responseJson FarazSMSResponsePayload
-		err := json.Unmarshal([]byte(res), &responseJson)
-		if err != nil {
-			logEvent.Name = "error"
-			logEvent.Data = fmt.Sprint(err)
-			utils.LogEvent(logEvent)
-			panic(err)
-		}
-
-		if statusCode == http.StatusOK && responseJson.Status == "success" {
-			if responseJson.Data != nil {
-				sms.Identity = fmt.Sprint(responseJson.Data.ID)
-			}
-			sms.Status = 3
-			sms.StatusText = utils.StatusText(int16(sms.Status))
-			sms.SendTime = time.Now()
-			sms.UpdatedAt = time.Now()
-			farazUpdateSMS(sms)
-			logEvent.Name = "info"
-			logEvent.Data = fmt.Sprint(responseJson)
-		} else {
-			errorMessage := responseJson.Message
-			if errorMessage == "" {
-				errorMessage = fmt.Sprint(responseJson)
-			}
-			sms.Status = 4
-			sms.Error = errorMessage
-			sms.StatusText = utils.StatusText(int16(sms.Status))
-			sms.SendTime = time.Now()
-			sms.UpdatedAt = time.Now()
-			farazUpdateSMS(sms)
-			logEvent.Name = "warning"
-			logEvent.Data = "provider error :" + fmt.Sprint(responseJson)
-		}
-		utils.LogEvent(logEvent)
+		sms.Identity = identity
+		sms.Status = status
+		sms.Error = errorMessage
+		sms.StatusText = statusText
+		sms.SendTime = now
+		sms.UpdatedAt = now
+		farazUpdateSMS(sms)
 	}
-	return nil
 }
 
-func farazSMSPost(path string, payload any) (string, int) {
+func FarazSMSSendSMSArray(messages []data.SendSMS) {
+	for i := range messages {
+		FarazSMSSendSms(messages[i : i+1])
+	}
+}
+
+func farazSMSPost(payload FarazSMSSimpleRequest) (string, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		logEvent.Name = "error"
-		logEvent.Data = fmt.Sprint(err)
-		utils.LogEvent(logEvent)
-		return "", 502
+		return "", errors.New("could not encode Faraz SMS request")
 	}
 
 	baseURL := strings.TrimRight(ProviderConfig.Providers.FarazSMS.BaseUrl, "/")
-	request, err := http.NewRequest(http.MethodPost, baseURL+path, bytes.NewBuffer(body))
+	request, err := http.NewRequest(http.MethodPost, baseURL+farazSMSSimplePath, bytes.NewReader(body))
 	if err != nil {
-		logEvent.Name = "error"
-		logEvent.Data = fmt.Sprint(err)
-		utils.LogEvent(logEvent)
-		return "", 502
+		return "", errors.New("could not create Faraz SMS request")
 	}
 	request.Header.Set("Api-Key", ProviderConfig.Providers.FarazSMS.ApiKey)
 	request.Header.Set("Content-Type", "application/json")
@@ -187,15 +109,29 @@ func farazSMSPost(path string, payload any) (string, int) {
 
 	resp, err := farazHTTPClient.Do(request)
 	if err != nil {
-		logEvent.Name = "error"
-		logEvent.Data = fmt.Sprint(err)
-		utils.LogEvent(logEvent)
-		return "", 502
+		return "", errors.New(farazSMSUnconfirmed)
 	}
 	defer resp.Body.Close()
 
-	responseBody, _ := ioutil.ReadAll(resp.Body)
-	return string(responseBody), resp.StatusCode
+	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, farazSMSMaxResponse+1))
+	if err != nil || len(responseBody) > farazSMSMaxResponse {
+		return "", errors.New(farazSMSUnconfirmed)
+	}
+
+	var result FarazSMSResponsePayload
+	if err := json.Unmarshal(responseBody, &result); err != nil {
+		return "", errors.New(farazSMSUnconfirmed)
+	}
+	if resp.StatusCode == http.StatusOK && result.Status == "success" && result.Data != nil && result.Data.ID > 0 {
+		return strconv.FormatInt(result.Data.ID, 10), nil
+	}
+	if resp.StatusCode >= 500 || result.Status == "" || result.Status == "success" {
+		return "", errors.New(farazSMSUnconfirmed)
+	}
+	if result.Message != "" {
+		return "", errors.New(result.Message)
+	}
+	return "", fmt.Errorf("Faraz SMS rejected the send (HTTP %d)", resp.StatusCode)
 }
 
 func farazNormalizeReceptor(receptor string) string {
